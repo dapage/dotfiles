@@ -57,6 +57,22 @@ Rewrites the repo's `Brewfile` from `brew bundle dump`. Review the
 diff before committing. (Not to be confused with `bin/update`, which
 the `update` shell alias calls to run all package-manager updates.)
 
+## Logging the code server's Claude sessions back in
+
+```sh
+claude-relogin            # log in if needed, then turn Remote Control back on
+claude-relogin --status   # show login state and the Claude tmux windows
+claude-relogin --login    # force a fresh login (e.g. a code was rejected)
+claude-relogin --restart  # also restart windows that won't turn Remote Control on
+```
+
+Connects over SSH (Tailscale) to the always-on Claude Code tmux sessions on
+the code server (`coder@10.0.0.41`; override with `CLAUDE_HOST`), opens the
+login page in your local browser, and types the code you paste into the right
+window. The server half, `share/claude-relogin-server`, is copied to
+`~/.local/bin/claude-relogin` on the server whenever it's missing or out of
+date. Tests: `bats tests/claude_relogin.bats`.
+
 ## Testing
 
 Unit tests (Linux-friendly, no Mac required):
