@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+#
+# claude-relogin — log the always-on Claude Code sessions on the code server
+# back in and turn Remote Control back on, from this machine over SSH.
+#
+#   claude-relogin             log in if needed, then turn on Remote Control
+#   claude-relogin --login     log in again even if the login looks fine
+#   claude-relogin --status    show the login state and the Claude windows
+#   claude-relogin --restart   also restart windows that won't turn on Remote Control
+#                              (same conversation; cancels anything they were waiting on)
+#
+# Set CLAUDE_HOST to use a different server (default coder@10.0.0.41, reached
+# over Tailscale). The server half lives in share/claude-relogin-server and is
+# copied to ~/.local/bin/claude-relogin on the server whenever it's missing or
+# out of date, so rebuilding the container doesn't break this.
+
+HOST="${CLAUDE_HOST:-coder@10.0.0.41}"
+# Expanded by the remote shell, not here.
+# shellcheck disable=SC2088
+REMOTE_PATH='~/.local/bin/claude-relogin'
+SERVER_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/share/claude-relogin-server"
+
+die()  { printf '\033[31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m✔\033[0m %s\n' "$*"; }
+
+r() { ssh -o ConnectTimeout=10 "$HOST" "$REMOTE_PATH $*"; }
+
+# Open a URL in the local browser: macOS `open`, Linux/WSL `xdg-open`,
+# Git Bash `start`. Returns non-zero when none exists so the caller can just
+# print the link.
+open_url() {
+  if command -v open >/dev/null 2>&1; then
+    open "$1"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1
+  elif command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /c start "" "$1"
+  else
+    return 1
+  fi
+}
+
+# Copy the server half to the code server when it's missing or differs.
+sync_server_script() {
+  [ -f "$SERVER_SCRIPT" ] || die "Missing $SERVER_SCRIPT"
+  if ssh -o ConnectTimeout=10 "$HOST" "cat $REMOTE_PATH 2>/dev/null" | cmp -s - "$SERVER_SCRIPT"; then
+    return 0
+  fi
+  echo "Updating the helper script on $HOST…"
+  ssh -o ConnectTimeout=10 "$HOST" \
+    "mkdir -p ~/.local/bin && cat > $REMOTE_PATH.tmp && chmod +x $REMOTE_PATH.tmp && mv $REMOTE_PATH.tmp $REMOTE_PATH" \
+    < "$SERVER_SCRIPT" || die "Couldn't copy the helper script to $HOST"
+}
+
+main() {
+  set -uo pipefail
+  local force=0 restart="" a url code
+  for a in "$@"; do
+    case "$a" in
+      --status)  ;;
+      --login)   force=1 ;;
+      --restart) restart=--restart ;;
+      -h|--help) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) die "Unknown option: $a (try --help)" ;;
+    esac
+  done
+
+  ssh -o ConnectTimeout=10 -o BatchMode=yes "$HOST" true 2>/dev/null ||
+    die "Can't reach $HOST over SSH. Is Tailscale connected?"
+  sync_server_script
+
+  if [[ " $* " == *" --status "* ]]; then
+    r --status
+    exit
+  fi
+
+  if [ $force = 1 ] || r needs-login; then
+    bold "Getting a login link from the server…"
+    url=$(r url) || exit 1
+    [[ "$url" == https://* ]] || die "Didn't get a login link back."
+    echo
+    bold "1. Sign in and approve in your browser."
+    open_url "$url" 2>/dev/null || echo "   Couldn't open a browser here, so open this link yourself:"
+    echo "   $url"
+    echo
+    bold "2. Paste the code the page shows you, then press Enter:"
+    read -r -p "  code> " code
+    if [ -z "${code// /}" ]; then
+      echo "" | r code >/dev/null 2>&1
+      die "No code entered; login cancelled."
+    fi
+    printf '%s\n' "$code" | r code || exit 1
+  else
+    ok "Login is already valid (use --login to force a new one)"
+  fi
+
+  echo
+  r rc $restart
+  echo
+  bold "Done."
+}
+
+# Sourceable for tests: only run when executed.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
